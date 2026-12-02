@@ -42,7 +42,8 @@ def command(url, folder, playlist=False):
             '-f', 'bestaudio/best', '-x', '--audio-format', 'mp3', '--audio-quality', '320K',
             '--embed-metadata', '--embed-thumbnail', '--convert-thumbnails', 'jpg',
             '--progress-template', 'download:PROGRESS:%(progress._percent_str)s',
-            '--print', 'after_move:FILE:%(filepath)j', '--no-simulate',
+            '--print', 'before_dl:ITEM:%(.{id,title,playlist_index})j',
+            '--print', 'after_move:FILE:%(.{id,title,playlist_index,filepath})j', '--no-simulate',
             '-P', str(folder), '-P', 'temp:' + str(Path(folder) / '.goyo-partials' / uuid.uuid4().hex),
             '-o', template, '--', normalize_url(url, playlist)]
 
@@ -60,8 +61,53 @@ class Downloader:
                 subprocess.run(['taskkill', '/PID', str(self.process.pid), '/T', '/F'],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=HIDDEN)
 
+    def launch(self, args):
+        with self.lock:
+            if self.cancelled.is_set():
+                raise InterruptedError()
+            self.process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding='utf-8', errors='replace', creationflags=HIDDEN)
+        return self.process
+
+    def playlist_entries(self, url):
+        self.emit('log', '재생목록의 영상 제목을 확인하는 중…')
+        process = self.launch([str(TOOLS / 'yt-dlp.exe'), '--ignore-config', '--no-plugin-dirs',
+            '--flat-playlist', '--dump-single-json', '--no-abort-on-error', '--no-colors',
+            '--encoding', 'utf-8', '--socket-timeout', '25', '--retries', '3',
+            '--', normalize_url(url, True)])
+        data = None
+        for line in process.stdout:
+            if line.startswith('{'):
+                data = json.loads(line)
+            elif line.strip():
+                self.emit('log', line.strip())
+        code = process.wait()
+        if self.cancelled.is_set():
+            raise InterruptedError()
+        if code or data is None:
+            raise RuntimeError('재생목록을 확인하지 못했습니다. 위 오류 기록을 확인해주세요.')
+        return {(entry.get('playlist_index') or index, entry.get('id')): entry
+                for index, entry in enumerate(data.get('entries') or [], 1) if entry}
+
+    def report(self, completed, entries, saved, stopped=False):
+        missing = [entry for key, entry in entries.items() if key not in saved]
+        lines = [f'저장 확인 : {completed}곡']
+        if stopped:
+            lines.append(f'중지로 저장 미확인 : {len(missing)}개 (미시작 영상 포함)')
+        else:
+            lines.append(f'저장 실패 : {len(missing)}개')
+            if missing:
+                lines.append('저장 실패한 영상 제목:')
+                for entry in missing:
+                    title = entry.get('title') or '제목 확인 불가'
+                    identifier = entry.get('id')
+                    lines.append(f'- {title}' + (f' [영상 ID: {identifier}]' if identifier else ''))
+        self.emit('log', '\n'.join(lines))
+        return len(missing)
+
     def run(self, url, folder, playlist=False, update=False):
         completed, errors = 0, 0
+        entries, saved = {}, set()
         try:
             install(lambda s: self.emit('log', s), self.cancelled, update=update)
             if self.cancelled.is_set():
@@ -71,12 +117,13 @@ class Downloader:
                 self.emit('done', '도구 업데이트 완료')
                 return
             args = command(url, folder, playlist)
+            if playlist:
+                entries = self.playlist_entries(url)
+            else:
+                identifier = parse_qs(urlparse(normalize_url(url)).query)['v'][0]
+                entries[(None, identifier)] = {'id': identifier}
             Path(folder).mkdir(parents=True, exist_ok=True)
-            with self.lock:
-                if self.cancelled.is_set():
-                    raise InterruptedError()
-                self.process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    text=True, encoding='utf-8', errors='replace', creationflags=HIDDEN)
+            self.launch(args)
             for line in self.process.stdout:
                 line = line.strip()
                 if line.startswith('PROGRESS:'):
@@ -84,10 +131,16 @@ class Downloader:
                         self.emit('progress', float(line.split(':', 1)[1].strip().rstrip('%')))
                     except ValueError:
                         pass
-                elif line.startswith('FILE:'):
-                    path = json.loads(line[5:])
+                elif line.startswith(('ITEM:', 'FILE:')):
+                    entry = json.loads(line[5:])
+                    key = (entry.get('playlist_index'), entry.get('id'))
+                    entries[key] = entry
+                    if line.startswith('ITEM:'):
+                        continue
+                    path = entry.get('filepath') or ''
                     if Path(path).is_file() and Path(path).suffix.lower() == '.mp3':
-                        completed += 1
+                        saved.add(key)
+                        completed = len(saved)
                         self.emit('log', f'저장 확인 · {path}')
                         self.emit('count', completed)
                 else:
@@ -96,12 +149,12 @@ class Downloader:
                     if line:
                         self.emit('log', line)
             code = self.process.wait()
+            failed = self.report(completed, entries, saved, self.cancelled.is_set())
             if self.cancelled.is_set():
                 self.emit('done', f'중지됨 · 저장 확인 {completed}곡')
-            elif code or errors:
-                self.emit('done', f'일부 또는 전체 실패 · 저장 확인 {completed}곡 · 아래 기록을 확인해주세요.')
+            elif failed or code or errors:
+                self.emit('done', f'저장 확인 {completed}곡 · 저장 실패 : {failed}개 · 기록을 확인해주세요.')
             elif completed:
-                self.emit('log', '다운로드 완료')
                 self.emit('done', f'완료 · 저장 확인 {completed}곡')
             else:
                 self.emit('done', '저장된 MP3가 없습니다. 아래 기록을 확인해주세요.')

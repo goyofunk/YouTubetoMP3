@@ -13,3 +13,4 @@ dist/
 
 # 설치 EXE는 GitHub Releases로 배포하며 로컬 루트에는 유지
 /YouTube-to-MP3-*-Setup.exe
+/YouTube-to-MP3-*.zip

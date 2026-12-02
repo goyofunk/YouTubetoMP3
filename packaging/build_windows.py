@@ -57,7 +57,8 @@ def build(version):
         raise ValueError('Use a numeric version such as 1.0.0')
     BUNDLE = DIST / 'YouTube to MP3'
     installer = ROOT / f'YouTube-to-MP3-{version}-Setup.exe'
-    if BUNDLE.exists() or installer.exists():
+    portable = ROOT / f'YouTube-to-MP3-{version}.zip'
+    if BUNDLE.exists() or installer.exists() or portable.exists():
         raise RuntimeError('Existing build output found; preserve or remove it explicitly before rebuilding.')
     BUILD.mkdir(exist_ok=True)
     DIST.mkdir(exist_ok=True)
@@ -121,12 +122,18 @@ def build(version):
                     f'/DAPP_VERSION={version}', f'/DBUNDLE_DIR={BUNDLE}', f'/DOUTPUT_FILE={installer}',
                     f'/DAPP_ICON={SOURCE / "icon.ico"}',
                     f'/DUNINSTALL_MANIFEST={manifest}', str(PACKAGING / 'installer.nsi')], cwd=ROOT, check=True)
+    with zipfile.ZipFile(portable, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
+        for file in files:
+            archive.write(file, str(Path(BUNDLE.name) / file.relative_to(BUNDLE)))
     checksum = hashlib.sha256(installer.read_bytes()).hexdigest()
-    (DIST / 'SHA256SUMS.txt').write_text(f'{checksum}  ../{installer.name}\n', encoding='ascii')
+    zip_checksum = hashlib.sha256(portable.read_bytes()).hexdigest()
+    (DIST / 'SHA256SUMS.txt').write_text(
+        f'{checksum}  ../{installer.name}\n{zip_checksum}  ../{portable.name}\n', encoding='ascii')
+    print(f'Portable ZIP: {portable}\nSHA256: {zip_checksum}', flush=True)
     print(f'Installer: {installer}\nBytes: {installer.stat().st_size}\nSHA256: {checksum}', flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--version', default='1.0.3')
+    parser.add_argument('--version', default='1.0.4')
     build(parser.parse_args().version)

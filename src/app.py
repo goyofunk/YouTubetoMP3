@@ -9,7 +9,7 @@ from engine import Downloader, normalize_url
 from widgets import RoundedPanel, RoundedButton
 
 ROOT = Path(__file__).resolve().parent
-APP_VERSION = '1.03'
+APP_VERSION = '1.04'
 BG, CARD, INK, MUTED, ACCENT = '#F3F5F9', '#ffffff', '#111111', "#545454", '#427FDA'
 BORDER = '#D0DAE4'
 TEXT_FONT = ('맑은 고딕', 10)
